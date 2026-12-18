@@ -1,6 +1,8 @@
-# 115 Worker
+# Muse 115 Worker
 
-部署在 Cloudflare Workers 上的非官方 115 网盘 HTTP API。支持目录浏览、搜索、文件管理、SHA-1 查询、容量查询和提交离线任务。所有接口使用 JSON，无需数据库。服务不转发视频或文件内容。
+Muse 115 Worker 最初为 Muse 开发，提供可自行部署到 Cloudflare Workers 的非官方 115 网盘 HTTP API。任何能发送 HTTP 请求的客户端都可以使用。
+
+支持目录浏览、搜索、文件管理、SHA-1 查询、容量查询和提交离线任务。所有接口使用 JSON，无需数据库。服务不转发视频或文件内容。
 
 ## 自行部署
 
