@@ -1,0 +1,9 @@
+.env*
+.dev.vars*
+*.key
+*.pem
+*.json
+*.log
+.wrangler/
+node_modules/
+.DS_Store
