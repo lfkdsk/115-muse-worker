@@ -84,3 +84,9 @@ curl -sS "$BASE_URL/files" \
 项目采用 [MIT 许可](LICENSE)。
 
 协议编解码参考 [SheltonZhu/115driver v1.3.5](https://github.com/SheltonZhu/115driver/tree/v1.3.5/pkg/crypto/m115)，其许可见 [licenses/115driver.txt](licenses/115driver.txt)。
+
+### Share and receive
+
+Use /share/preview with a 115 share URL or code-password token. Then pass items[].id to /share/receive. The receive endpoint requires explicit file_ids and never saves an entire share by default. Omit dir to use ROOT, or pass an existing dir.
+
+This Worker does not currently create 115 share links. Create the link in the 115 app or website, then give it to another Muse.

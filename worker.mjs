@@ -32,6 +32,8 @@ export default {
         "/search",
         "/quota",
         "/hash",
+        "/share/preview",
+        "/share/receive",
       ].includes(path)
     )
       return fail("not_found", 404);
@@ -122,6 +124,115 @@ export default {
         return r.json().catch(() => {
           throw Error("invalid_json_115");
         });
+      }
+      function parseShare(value) {
+        if (typeof value !== "string" || value.length > 4096) return null;
+        const raw = value.trim();
+        let url;
+        try {
+          url = new URL(raw);
+        } catch {}
+        let shareCode = "", receiveCode = "";
+        if (url && /^https?:$/.test(url.protocol) && /(?:^|\.)115(?:\.com|cdn\.com)$/i.test(url.hostname)) {
+          const parts = url.pathname.split("/").filter(Boolean);
+          if (parts.length >= 2 && parts[0].toLowerCase() === "s") shareCode = decodeURIComponent(parts[1]);
+          else if (url.hostname.toLowerCase().startsWith("share.") && parts.length) shareCode = decodeURIComponent(parts[0]);
+          receiveCode =
+            url.searchParams.get("password") ||
+            url.searchParams.get("receive_code") ||
+            url.searchParams.get("pwd") ||
+            "";
+        } else if (/^[A-Za-z0-9_-]{6,128}-[A-Za-z0-9]{1,32}$/.test(raw)) {
+          const at = raw.lastIndexOf("-");
+          shareCode = raw.slice(0, at);
+          receiveCode = raw.slice(at + 1);
+        }
+        if (!/^[A-Za-z0-9_-]{6,128}$/.test(shareCode) || !/^[A-Za-z0-9]{0,32}$/.test(receiveCode))
+          return null;
+        return { shareCode, receiveCode };
+      }
+      function shareRows(d) {
+        const rows = Array.isArray(d?.data)
+          ? d.data
+          : Array.isArray(d?.list)
+            ? d.list
+            : Array.isArray(d?.result)
+              ? d.result
+              : Array.isArray(d?.data?.list)
+                ? d.data.list
+                : [];
+        return rows.map((f) => {
+          const id = String(f.file_id ?? f.fid ?? f.cid ?? f.id ?? "");
+          return {
+            id,
+            name: f.file_name ?? f.n ?? f.name ?? "",
+            is_dir: Boolean(f.fc ?? f.is_dir ?? f.is_directory),
+            size: f.file_size ?? f.s ?? null,
+          };
+        }).filter((f) => /^[1-9]\d{0,23}$/.test(f.id) && f.name);
+      }
+      async function shareApi(url, form) {
+        const r = await fetch(url, {
+          headers: {
+            Cookie: env.COOKIE,
+            "User-Agent": "Mozilla/5.0",
+            Referer: "https://115.com/",
+            Origin: "https://115.com",
+            ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+          },
+          method: form ? "POST" : "GET",
+          body: form ? new URLSearchParams(form) : undefined,
+          redirect: "manual",
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!r.ok) throw Error("http_" + r.status);
+        return r.json().catch(() => { throw Error("invalid_json_115"); });
+      }
+      if (path === "/share/preview") {
+        const share = parseShare(body.url);
+        if (!share) return fail("invalid_share_url");
+        const d = await shareApi(
+          "https://115cdn.com/webapi/share/snap?_v=2&share_code=" +
+            encodeURIComponent(share.shareCode) +
+            "&receive_code=" +
+            encodeURIComponent(share.receiveCode) +
+            "&cid=&limit=1150&offset=0",
+        );
+        if (d.state === false) return denied(d);
+        return reply({
+          share_code: share.shareCode,
+          receive_code: share.receiveCode,
+          items: shareRows(d),
+        });
+      }
+      if (path === "/share/receive") {
+        const share = parseShare(body.url);
+        if (!share) return fail("invalid_share_url");
+        const fileIds = Array.isArray(body.file_ids)
+          ? body.file_ids.map(String)
+          : typeof body.file_id === "string"
+            ? body.file_id.split(",").map((x) => x.trim())
+            : [];
+        if (
+          !fileIds.length ||
+          fileIds.length > 500 ||
+          fileIds.some((id) => !/^[1-9]\d{0,23}$/.test(id))
+        )
+          return fail("file_ids_required");
+        if (body.dir !== undefined) {
+          const id = String(body.dir).split(".")[0];
+          if (!/^\d{1,24}$/.test(id) || !equal(bytes(await tag(id)), bytes(String(body.dir))))
+            return fail("invalid_dir");
+          cid = id;
+        }
+        const d = await shareApi("https://115cdn.com/webapi/share/receive", {
+          share_code: share.shareCode,
+          receive_code: share.receiveCode,
+          file_id: fileIds.join(","),
+          cid,
+        });
+        if (d.state === false) return denied(d);
+        return reply({ accepted: true, target_cid: cid, file_ids: fileIds, upstream: d }, 202);
       }
       const denied = (d) =>
         reply(
