@@ -1,3 +1,4 @@
+import { init } from "./upload.mjs";
 import { encode } from "./codec.mjs";
 const bytes = (s) => new TextEncoder().encode(s);
 function equal(a, b) {
@@ -30,6 +31,8 @@ export default {
         "/move",
         "/copy",
         "/search",
+        "/upload/init",
+        "/upload/rapid",
         "/quota",
         "/hash",
         "/share/preview",
@@ -105,6 +108,15 @@ export default {
           return fail("invalid_dir");
         cid = id;
       }
+      if (path === "/upload/init" || path === "/upload/rapid") {
+        const result = await init(
+          env.COOKIE,
+          cid,
+          body,
+          path === "/upload/rapid",
+        );
+        return reply(result.data, result.status);
+      }
       async function api(url, form) {
         const r = await fetch(url, {
           headers: {
@@ -132,11 +144,21 @@ export default {
         try {
           url = new URL(raw);
         } catch {}
-        let shareCode = "", receiveCode = "";
-        if (url && /^https?:$/.test(url.protocol) && /(?:^|\.)115(?:\.com|cdn\.com)$/i.test(url.hostname)) {
+        let shareCode = "",
+          receiveCode = "";
+        if (
+          url &&
+          /^https?:$/.test(url.protocol) &&
+          /(?:^|\.)115(?:\.com|cdn\.com)$/i.test(url.hostname)
+        ) {
           const parts = url.pathname.split("/").filter(Boolean);
-          if (parts.length >= 2 && parts[0].toLowerCase() === "s") shareCode = decodeURIComponent(parts[1]);
-          else if (url.hostname.toLowerCase().startsWith("share.") && parts.length) shareCode = decodeURIComponent(parts[0]);
+          if (parts.length >= 2 && parts[0].toLowerCase() === "s")
+            shareCode = decodeURIComponent(parts[1]);
+          else if (
+            url.hostname.toLowerCase().startsWith("share.") &&
+            parts.length
+          )
+            shareCode = decodeURIComponent(parts[0]);
           receiveCode =
             url.searchParams.get("password") ||
             url.searchParams.get("receive_code") ||
@@ -147,7 +169,10 @@ export default {
           shareCode = raw.slice(0, at);
           receiveCode = raw.slice(at + 1);
         }
-        if (!/^[A-Za-z0-9_-]{6,128}$/.test(shareCode) || !/^[A-Za-z0-9]{0,32}$/.test(receiveCode))
+        if (
+          !/^[A-Za-z0-9_-]{6,128}$/.test(shareCode) ||
+          !/^[A-Za-z0-9]{0,32}$/.test(receiveCode)
+        )
           return null;
         return { shareCode, receiveCode };
       }
@@ -161,15 +186,17 @@ export default {
               : Array.isArray(d?.data?.list)
                 ? d.data.list
                 : [];
-        return rows.map((f) => {
-          const id = String(f.file_id ?? f.fid ?? f.cid ?? f.id ?? "");
-          return {
-            id,
-            name: f.file_name ?? f.n ?? f.name ?? "",
-            is_dir: Boolean(f.fc ?? f.is_dir ?? f.is_directory),
-            size: f.file_size ?? f.s ?? null,
-          };
-        }).filter((f) => /^[1-9]\d{0,23}$/.test(f.id) && f.name);
+        return rows
+          .map((f) => {
+            const id = String(f.file_id ?? f.fid ?? f.cid ?? f.id ?? "");
+            return {
+              id,
+              name: f.file_name ?? f.n ?? f.name ?? "",
+              is_dir: Boolean(f.fc ?? f.is_dir ?? f.is_directory),
+              size: f.file_size ?? f.s ?? null,
+            };
+          })
+          .filter((f) => /^[1-9]\d{0,23}$/.test(f.id) && f.name);
       }
       async function shareApi(url, form) {
         const r = await fetch(url, {
@@ -178,7 +205,9 @@ export default {
             "User-Agent": "Mozilla/5.0",
             Referer: "https://115.com/",
             Origin: "https://115.com",
-            ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+            ...(form
+              ? { "Content-Type": "application/x-www-form-urlencoded" }
+              : {}),
           },
           method: form ? "POST" : "GET",
           body: form ? new URLSearchParams(form) : undefined,
@@ -186,7 +215,9 @@ export default {
           signal: AbortSignal.timeout(15000),
         });
         if (!r.ok) throw Error("http_" + r.status);
-        return r.json().catch(() => { throw Error("invalid_json_115"); });
+        return r.json().catch(() => {
+          throw Error("invalid_json_115");
+        });
       }
       if (path === "/share/preview") {
         const share = parseShare(body.url);
@@ -221,7 +252,10 @@ export default {
           return fail("file_ids_required");
         if (body.dir !== undefined) {
           const id = String(body.dir).split(".")[0];
-          if (!/^\d{1,24}$/.test(id) || !equal(bytes(await tag(id)), bytes(String(body.dir))))
+          if (
+            !/^\d{1,24}$/.test(id) ||
+            !equal(bytes(await tag(id)), bytes(String(body.dir)))
+          )
             return fail("invalid_dir");
           cid = id;
         }
@@ -232,7 +266,10 @@ export default {
           cid,
         });
         if (d.state === false) return denied(d);
-        return reply({ accepted: true, target_cid: cid, file_ids: fileIds, upstream: d }, 202);
+        return reply(
+          { accepted: true, target_cid: cid, file_ids: fileIds, upstream: d },
+          202,
+        );
       }
       const denied = (d) =>
         reply(

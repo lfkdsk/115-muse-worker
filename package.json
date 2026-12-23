@@ -1,0 +1,1 @@
+{"name":"115-muse-worker","private":true,"type":"module","dependencies":{"@noble/ciphers":"2.1.1","@noble/curves":"2.5.2","lz4js":"0.2.0"}}

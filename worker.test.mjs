@@ -73,3 +73,22 @@ test("returns quota, hashes and rejects stale operations", async (t) => {
     409,
   );
 });
+
+test("uploads validate arguments before contacting storage", async (t) => {
+  const net = t.mock.method(globalThis, "fetch", () => {
+    throw Error("unexpected request");
+  });
+  const file = { name: "x.bin", size: 512, sha1: "F".repeat(40) };
+  for (const [route, input, reason] of [
+    ["upload/init", file, "invalid_md5"],
+    ["upload/rapid", { ...file, sha1: "bad" }, "invalid_sha1"],
+    ["upload/rapid", { ...file, dir: "1.bad" }, "invalid_dir"],
+    ["upload/rapid", { ...file, sign_key: "x" }, "invalid_proof"],
+    ["upload/init", { ...file, name: "../x" }, "invalid_name_or_dir"],
+  ]) {
+    const res = await request(route, input);
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error, reason);
+  }
+  assert.equal(net.mock.callCount(), 0);
+});
