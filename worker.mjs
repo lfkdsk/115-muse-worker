@@ -1,3 +1,4 @@
+import { readUpload, uploadFile } from "./ordinary.mjs";
 import { init } from "./upload.mjs";
 import { encode } from "./codec.mjs";
 const bytes = (s) => new TextEncoder().encode(s);
@@ -31,6 +32,7 @@ export default {
         "/move",
         "/copy",
         "/search",
+        "/upload",
         "/upload/init",
         "/upload/rapid",
         "/quota",
@@ -40,19 +42,25 @@ export default {
       ].includes(path)
     )
       return fail("not_found", 404);
-    if (
-      !/^application\/json\b/i.test(req.headers.get("content-type") || "") ||
-      !(Number(req.headers.get("content-length") ?? Infinity) <= 8192)
-    )
-      return fail("expected_small_json");
     let body;
-    try {
-      body = await req.json();
-    } catch {
-      return fail("invalid_json");
+    if (path === "/upload") {
+      body = await readUpload(req);
+      if (body.status) return reply(body.data, body.status);
+    } else {
+      if (
+        !/^application\/json\b/i.test(req.headers.get("content-type") || "") ||
+        !(Number(req.headers.get("content-length") ?? Infinity) <= 8192)
+      )
+        return fail("expected_small_json");
+
+      try {
+        body = await req.json();
+      } catch {
+        return fail("invalid_json");
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        return fail("invalid_json");
     }
-    if (!body || typeof body !== "object" || Array.isArray(body))
-      return fail("invalid_json");
     try {
       const key = await crypto.subtle.importKey(
         "raw",
@@ -107,6 +115,10 @@ export default {
         )
           return fail("invalid_dir");
         cid = id;
+      }
+      if (path === "/upload") {
+        const result = await uploadFile(env.COOKIE, cid, body);
+        return reply(result.data, result.status);
       }
       if (path === "/upload/init" || path === "/upload/rapid") {
         const result = await init(

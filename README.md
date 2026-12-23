@@ -2,7 +2,7 @@
 
 115-muse-worker 最初为 Muse 开发，提供可自行部署到 Cloudflare Workers 的非官方 115 网盘 HTTP API。任何能发送 HTTP 请求的客户端都可以使用。
 
-支持目录浏览、搜索、文件管理、SHA-1 查询、容量查询和提交离线任务。所有接口使用 JSON，无需数据库。服务不转发视频或文件内容。
+支持目录浏览、搜索、文件管理、SHA-1 查询、容量查询和提交离线任务。无需数据库。普通上传经 Worker 中转，直传模式下文件内容直接发往对象存储。
 
 ## 自行部署
 
@@ -40,10 +40,11 @@ curl -sS "$BASE_URL/files" \
   -d '{}'
 ```
 
-所有接口均使用 POST 和上述请求头。
+所有接口使用 POST 和 Bearer 鉴权。普通上传可用表单或二进制，其余接口使用 JSON。
 
 | 路径     | 请求 JSON                                      | 结果                                                   |
 | -------- | ---------------------------------------------- | ------------------------------------------------------ |
+| /upload | file 表单字段、二进制或 JSON | 普通上传，详见下文 |
 | /hash    | `{"item":"文件条目标识"}`                      | 只读查询文件的 name、size 和 sha1                      |
 | /quota   | `{}`                                           | 查询 115 账号总容量、已用、剩余和使用百分比            |
 | /files   | `{"offset":0}`                                 | total 和 items，每页最多 50 项。下一页将 offset 加 50  |
@@ -79,6 +80,23 @@ curl -sS "$BASE_URL/files" \
 ## 上传与秒传
 
 使用 Node.js 22 或更高版本。在源码目录运行一次 `npm ci`，使用打包好的 115-upload.mjs 时可跳过安装，并把示例中的 upload-client.mjs 替换为该文件名。
+
+### 普通上传
+
+`POST /upload` 一次上传一个非空文件，文件内容会经过 Cloudflare Worker。Worker 计算摘要并处理 115 校验。建议使用 multipart/form-data，字段 file 必填，name 可覆盖保存名称，dir 可指定 /files 返回的目录标识，省略时保存至 ROOT。示例中由 curl 自动设置表单边界。
+
+```sh
+curl -sS "$BASE_URL/upload" \
+  -H "Authorization: Bearer $API_KEY" \
+  -F "file=@./report.pdf"
+```
+
+支持另外两种请求格式。
+
+- `application/octet-stream` 直接发送文件字节，用 X-File-Name 传入经 encodeURIComponent 编码的文件名，X-Dir 可选。
+- `application/json` 发送 `{"name":"hello.txt","base64":"SGVsbG8="}`，可加 dir。使用标准 Base64，不带 data URL 前缀。整个 JSON 请求体上限为 2 MiB。
+
+请求需包含 Content-Length。文件最大 10 MiB，表单总开销最多另计 16 KiB。更大的文件请使用直传。成功返回 HTTP 201 和 name、size、sha1、mode。uploaded 表示已上传，rapid 表示 115 命中秒传。若返回 verify_destination 或请求超时，先查看目标目录并核对文件大小与 SHA-1，避免重复提交。
 
 ### 本机直连
 

@@ -92,3 +92,70 @@ test("uploads validate arguments before contacting storage", async (t) => {
   }
   assert.equal(net.mock.callCount(), 0);
 });
+
+import { uploadFile } from "./ordinary.mjs";
+import { createHash } from "node:crypto";
+
+test("ordinary upload checks file, size, auth and target before network access", async (t) => {
+  const network = t.mock.method(globalThis, "fetch", () => {
+    throw Error("unexpected request");
+  });
+  for (const [body, error] of [
+    [{ name: "a", base64: "!!" }, "invalid_base64"],
+    [{ name: "../a", base64: "eA==" }, "invalid_name_or_dir"],
+    [{ name: "a", dir: "123", base64: "eA==" }, "invalid_dir"],
+    [{ name: "a", base64: "" }, "empty_file"],
+  ]) {
+    const res = await request("upload", body);
+    assert.equal((await res.json()).error, error);
+  }
+  assert.equal((await request("upload", { base64: "eA==" }, {})).status, 401);
+  const req = new Request("https://example.invalid/upload", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + env.API_KEY,
+      "Content-Length": "11000000",
+      "Content-Type": "application/octet-stream",
+    },
+  });
+  assert.equal((await worker.fetch(req, env)).status, 413);
+  assert.equal(network.mock.callCount(), 0);
+});
+test("ordinary upload answers inclusive range and sends only storage headers", async (t) => {
+  const content = Buffer.from("test data");
+  let calls = 0;
+  const storage = t.mock.method(globalThis, "fetch", async (url, opts) => {
+    assert.equal(opts.method, "PUT");
+    assert.deepEqual(opts.headers, { Authorization: "OSS test" });
+    assert.deepEqual(opts.body, content);
+    return Response.json({ state: true });
+  });
+  const r = await uploadFile(
+    "mock",
+    "0",
+    { name: "file", content },
+    async (_, cid, input) => {
+      assert.equal(cid, "0");
+      if (!calls++)
+        return {
+          status: 200,
+          data: { mode: "challenge", start: 1, end: 3, sign_key: "id" },
+        };
+      assert.equal(
+        input.sign_val,
+        createHash("sha1").update("est").digest("hex").toUpperCase(),
+      );
+      return {
+        status: 200,
+        data: {
+          mode: "put",
+          headers: { Authorization: "OSS test" },
+          url: "https://example.invalid/put",
+        },
+      };
+    },
+  );
+  assert.equal(r.status, 201);
+  assert.equal(r.data.mode, "uploaded");
+  assert.equal(storage.mock.callCount(), 1);
+});
