@@ -159,3 +159,41 @@ test("ordinary upload answers inclusive range and sends only storage headers", a
   assert.equal(r.data.mode, "uploaded");
   assert.equal(storage.mock.callCount(), 1);
 });
+
+test("download links bind one file and never forward account credentials to storage", async (t) => {
+  const file = { fid: "123", cid: "0", n: "file.txt", s: 3, pc: "test" };
+  const ticket = "a".repeat(32) + "=test";
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    calls++;
+    if (String(url).includes("files/download?"))
+      return Response.json(
+        { state: true, file_url: "https://cdn.115.com/test" },
+        { headers: { "Set-Cookie": ticket + "; Domain=.115.com; Path=/" } },
+      );
+    if (String(url).startsWith("https://cdn.115.com/")) {
+      assert.equal(opts.headers.Cookie, ticket);
+      return new Response("a", {
+        status: 206,
+        headers: { "Content-Range": "bytes 0-0/3", "Set-Cookie": "bad" },
+      });
+    }
+    return Response.json({ state: true, cid: "0", data: [file], count: 1 });
+  });
+  const {
+    items: [{ item }],
+  } = await (await request("files", {})).json();
+  const { url } = await (await request("download/link", { item })).json();
+  const before = calls;
+  assert.equal((await worker.fetch(new Request(url + "X"), env)).status, 403);
+  assert.equal(calls, before);
+  const r = await worker.fetch(
+    new Request(url, { headers: { Range: "bytes=0-0" } }),
+    env,
+  );
+  assert.equal(r.status, 206);
+  assert.equal(r.headers.has("set-cookie"), false);
+  assert.equal(await r.text(), "a");
+  file.n = "changed";
+  assert.equal((await worker.fetch(new Request(url), env)).status, 410);
+});

@@ -1,3 +1,4 @@
+import { download } from "./download.mjs";
 import { readUpload, uploadFile } from "./ordinary.mjs";
 import { init } from "./upload.mjs";
 import { encode } from "./codec.mjs";
@@ -11,55 +12,68 @@ const fail = (error, status = 400) => reply({ error }, status);
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
-    if (
-      !env.API_KEY ||
-      !equal(
-        bytes(req.headers.get("Authorization") || ""),
-        bytes("Bearer " + env.API_KEY),
-      )
-    )
-      return fail("unauthorized", 401);
-    if (!env.SIGN_KEY || !env.COOKIE || !/^\d{1,24}$/.test(env.ROOT))
-      return fail("configuration_incomplete", 503);
-    if (
-      req.method !== "POST" ||
-      ![
-        "/files",
-        "/mkdir",
-        "/offline",
-        "/delete",
-        "/rename",
-        "/move",
-        "/copy",
-        "/search",
-        "/upload",
-        "/upload/init",
-        "/upload/rapid",
-        "/quota",
-        "/hash",
-        "/share/preview",
-        "/share/receive",
-      ].includes(path)
-    )
-      return fail("not_found", 404);
-    let body;
-    if (path === "/upload") {
-      body = await readUpload(req);
-      if (body.status) return reply(body.data, body.status);
+    const signed = path.startsWith("/d/");
+    let body = {};
+    if (signed) {
+      if (!["GET", "HEAD"].includes(req.method))
+        return fail("method_not_allowed", 405);
+      if (!env.SIGN_KEY || !env.COOKIE || !env.ROOT)
+        return fail("configuration_incomplete", 503);
     } else {
       if (
-        !/^application\/json\b/i.test(req.headers.get("content-type") || "") ||
-        !(Number(req.headers.get("content-length") ?? Infinity) <= 8192)
+        !env.API_KEY ||
+        !equal(
+          bytes(req.headers.get("Authorization") || ""),
+          bytes("Bearer " + env.API_KEY),
+        )
       )
-        return fail("expected_small_json");
+        return fail("unauthorized", 401);
+      if (!env.SIGN_KEY || !env.COOKIE || !/^\d{1,24}$/.test(env.ROOT))
+        return fail("configuration_incomplete", 503);
+      if (
+        req.method !== "POST" ||
+        ![
+          "/files",
+          "/mkdir",
+          "/offline",
+          "/delete",
+          "/rename",
+          "/move",
+          "/copy",
+          "/search",
+          "/upload",
+          "/upload/init",
+          "/upload/rapid",
+          "/quota",
+          "/download",
+          "/download/link",
+          "/hash",
+          "/share/preview",
+          "/share/receive",
+        ].includes(path)
+      )
+        return fail("not_found", 404);
 
-      try {
-        body = await req.json();
-      } catch {
-        return fail("invalid_json");
+      if (path === "/upload") {
+        body = await readUpload(req);
+        if (body.status) return reply(body.data, body.status);
+      } else {
+        if (
+          !/^application\/json\b/i.test(
+            req.headers.get("content-type") || "",
+          ) ||
+          !(Number(req.headers.get("content-length") ?? Infinity) <= 8192)
+        )
+          return fail("expected_small_json");
+
+        try {
+          body = await req.json();
+        } catch {
+          return fail("invalid_json");
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body))
+          return fail("invalid_json");
       }
-      if (!body || typeof body !== "object" || Array.isArray(body))
-        return fail("invalid_json");
     }
     try {
       const key = await crypto.subtle.importKey(
@@ -148,6 +162,37 @@ export default {
         return r.json().catch(() => {
           throw Error("invalid_json_115");
         });
+      }
+      const now = Math.floor(Date.now() / 1000);
+      const ticket = async (id, exp, item) =>
+        (await sign(JSON.stringify(["download", id, exp, item])))
+          .replaceAll("+", "-")
+          .replaceAll("/", "_")
+          .replaceAll("=", "");
+      if (signed) {
+        const m = path.match(
+          /^\/d\/([1-9]\d{0,23})\/(\d{10})\/([A-Za-z0-9_-]{43})$/,
+        );
+        if (!m) return fail("invalid_link", 403);
+        const [, id, expiry, signature] = m,
+          exp = Number(expiry);
+        if (exp <= now) return fail("expired", 410);
+        const stamp = new URL(req.url).searchParams.get("v");
+        if (
+          !stamp ||
+          stamp.length !== 44 ||
+          !equal(bytes(signature), bytes(await ticket(id, exp, stamp)))
+        )
+          return fail("invalid_link", 403);
+        const info = await api(web + "files/get_info?file_id=" + id);
+        const file = info.data?.[0];
+        if (
+          !info.state ||
+          file?.fid !== id ||
+          (await sign("stamp:" + (await entry(file)).item)) !== stamp
+        )
+          return fail("stale_link", 410);
+        return await download(req, file, env.COOKIE);
       }
       function parseShare(value) {
         if (typeof value !== "string" || value.length > 4096) return null;
@@ -349,7 +394,17 @@ export default {
           items: await Promise.all(d.data.map(entry)),
         });
       }
-      if (["/delete", "/rename", "/move", "/copy", "/hash"].includes(path)) {
+      if (
+        [
+          "/delete",
+          "/rename",
+          "/move",
+          "/copy",
+          "/download",
+          "/download/link",
+          "/hash",
+        ].includes(path)
+      ) {
         const target = path === "/move" || path === "/copy";
         if (target && body.dir === undefined && body.root !== true)
           return fail("destination_required");
@@ -375,6 +430,32 @@ export default {
         const current = await entry(info.data[0]);
         if (!equal(bytes(current.item), bytes(body.item)))
           return fail("stale_item", 409);
+        if (path === "/download" || path === "/download/link") {
+          if (current.dir) return fail("file_required");
+          if (path === "/download")
+            return await download(req, info.data[0], env.COOKIE);
+          const ttl = body.ttl_seconds ?? 900;
+          if (!Number.isInteger(ttl) || ttl < 60 || ttl > 3600)
+            return fail("invalid_ttl");
+          const check = await download(
+            new Request(req.url, { headers: { Range: "bytes=0-0" } }),
+            info.data[0],
+            env.COOKIE,
+          );
+          if (!check.ok) return check;
+          await check.body?.cancel();
+          const exp = now + ttl,
+            stamp = await sign("stamp:" + current.item);
+          const url = new URL(
+            "/d/" + id + "/" + exp + "/" + (await ticket(id, exp, stamp)),
+            req.url,
+          );
+          url.searchParams.set("v", stamp);
+          return reply({
+            url: url.href,
+            expires_at: new Date(exp * 1000).toISOString(),
+          });
+        }
         if (path === "/hash") {
           if (current.dir) return fail("file_required");
           return reply({
