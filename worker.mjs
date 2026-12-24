@@ -1,3 +1,5 @@
+import { transferRoute } from "./transfers.mjs";
+export { TransferQueue } from "./transfers.mjs";
 import { download } from "./download.mjs";
 import { readUpload, uploadFile } from "./ordinary.mjs";
 import { init } from "./upload.mjs";
@@ -12,6 +14,7 @@ const fail = (error, status = 400) => reply({ error }, status);
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if (path === "/transfer" || path.startsWith("/transfer/")) return transferRoute(req, env, env.API_KEY);
     const signed = path.startsWith("/d/");
     let body = {};
     if (signed) {

@@ -2,7 +2,7 @@
 
 115-muse-worker 最初为 Muse 开发，提供可自行部署到 Cloudflare Workers 的非官方 115 网盘 HTTP API。任何能发送 HTTP 请求的客户端都可以使用。
 
-支持目录浏览、搜索、文件管理、SHA-1 查询、容量查询和提交离线任务。无需数据库。普通上传经 Worker 中转，直传模式下文件内容直接发往对象存储。
+支持目录浏览、搜索、文件管理、SHA-1 查询、容量查询和提交离线任务。跨盘复制可选用 Durable Objects 队列。普通上传经 Worker 中转，直传模式下文件内容直接发往对象存储。
 
 ## 自行部署
 
@@ -140,9 +140,33 @@ RAPID_ONLY=1 node upload-client.mjs ./report.pdf new-name.pdf
 2. 若 mode 为 challenge，对本地文件从 start 到 end 的字节（包含两端）计算 SHA-1，在原始请求中附上返回的 sign_key 和十六进制 sign_val，再次调用同一接口。
 3. rapid 表示文件已保存。upload_required 表示只尝试秒传且未命中。put 表示需要上传，使用返回的 url 与 headers，补充 Content-Length 并 PUT 原始文件，禁止跟随重定向。此请求使用返回的 OSS 授权头，严禁携带 Worker 密钥或 115 Cookie。检查 HTTP 状态和回调 JSON 的 state。
 
+## 夸克 TV 复制到 115
+
+用原有 Bearer 密钥发送 POST JSON。执行机主动拉取任务，空闲时每 20 秒检查一次。Cloudflare 的 Durable Object 保存最近 50 个任务的路径、状态和目录查询结果。文件内容走执行机和网盘，可能消耗执行机双向带宽和临时磁盘。115 驱动可以尝试秒传，未命中时会正常上传。
+
+| 接口 | JSON 示例 | 说明 |
+|---|---|---|
+| `/transfer/browse` | `{"source":"/","page":1}` | 创建夸克目录查询，返回任务 ID。完成后通过 status 获取 items，每页 30 项 |
+| `/transfer` | `{"from":"quark","to":"115","source":"/资料/示例","destination":"/备份","strategy":"auto"}` | 将文件或整个文件夹复制到 115 已存在的目录，保留源文件 |
+| `/transfer/status` | `{"id":"任务 ID"}` | 查询单个任务和结果 |
+| `/transfer/tasks` | `{}` | 获取任务摘要和代理心跳。online 只表示代理最近与队列通信过 |
+| `/transfer/cancel` | `{"id":"任务 ID"}` | 取消排队任务，运行中则请求停止，已写入的文件保留 |
+| `/transfer/retry` | `{"id":"任务 ID"}` | 重新排队失败或取消的任务 |
+
+收到 HTTP 202 后保存 `id`，每隔 10 至 20 秒查询状态。等待 `queued`、`running` 结束。查看 `completed`、`skipped`、`failed` 或 `cancelled`。progress 表示当前文件进度，copied、skipped、bytes 分别记录已复制文件数、跳过数和已复制字节数。出现 source_500 时先检查夸克挂载。连接中断或 verify_destination 时先核对目标文件和 OpenList 任务，再决定是否重试。
+
+路径以各自 OpenList 挂载根目录为起点，独立于 Worker 的 ROOT 设置。省略 destination 会写到 115 挂载根目录。同名同大小视为已存在，未验证哈希。同名大小不同或类型冲突会停止。禁止整盘复制。请先确认来源路径和目标目录。
+
+### 配置传输代理
+
+1. 使用随仓库提供的 Durable Object 绑定和迁移部署 Worker。用 `npx wrangler secret put TRANSFER_KEY` 设置独立随机密钥。该密钥仅供代理使用，不能与 API_KEY 共用。未设置时传输接口返回 503。
+2. 在执行机配置 OpenList，监听 `127.0.0.1:15244`，关闭访客访问。将夸克 TV 挂到 `/quark`，115 挂到 `/115`。限制 115 挂载范围可减少写入权限。先在本机确认两边能列目录。注意 OpenList v4.2.10 夸克 TV 驱动默认使用第三方 HTTP 换令牌地址，使用前需确认信任该服务且将外发请求改为 HTTPS。
+3. 在执行机通过受保护的环境文件设置 BASE_URL（Worker 的 HTTPS 源地址）、TRANSFER_KEY、OPENLIST_PASSWORD（本机 admin 密码）及可选的 OPENLIST_PORT。使用 Node.js 22.16+ 运行 `node --env-file=/path/to/private.env transfer/agent.mjs`。每个队列只启动一个代理。无需开放公网端口。
+4. 调用 `/transfer/tasks` 查看心跳，再用 browse 和 status 检查源目录。仅在确认挂载正常后提交复制。不要将网盘令牌、管理密码或代理密钥交给调用方。
+
 ## 本地验证
 
-使用 Node.js 22 或更高版本运行 `node --test worker.test.mjs`。测试使用模拟响应，无需真实账号。运行 `npx wrangler deploy --dry-run` 可检查打包结果。
+使用 Node.js 22 或更高版本运行 `node --test *.test.mjs`。测试使用模拟响应，无需真实账号。运行 `npx wrangler deploy --dry-run` 可检查打包结果。
 
 ## 许可与致谢
 
